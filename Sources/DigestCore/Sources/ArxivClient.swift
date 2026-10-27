@@ -75,7 +75,7 @@ public struct ArxivClient: PaperSource {
         return URL(string: "\(Self.baseURL)?search_query=\(query)&sortBy=lastUpdatedDate&sortOrder=descending&start=\(start)&max_results=\(pageSize)")
     }
 
-    /// One page, parsed. HTTP 429 / 503 and an empty page inside the result set are retried with the same policy.
+    /// One page, parsed. HTTP 429 / 503, a dropped network and an empty page inside the result set are retried with the same policy.
     private func fetchPage(start: Int, page: Int, categories: [String]) async throws -> [RawPaper] {
         guard let url = pageURL(start: start, categories: categories) else { throw ArxivError.parse("bad categories \(categories)") }
         var request = URLRequest(url: url, timeoutInterval: 60)
@@ -86,7 +86,10 @@ public struct ArxivClient: PaperSource {
             do {
                 (data, response) = try await transport.send(request)
             } catch {
-                throw ArxivError.transport(error.localizedDescription)
+                guard URLError.isTransient(error), attempt < maxAttempts else { throw ArxivError.transport(error.localizedDescription) }
+                Self.log.warning("arXiv network error (\(error.localizedDescription, privacy: .public)), retrying in \(10 * attempt)s")
+                try await sleep(10 * Double(attempt))
+                continue
             }
             let retryAfter: Double
             if response.statusCode == 200 {

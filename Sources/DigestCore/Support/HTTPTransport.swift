@@ -5,6 +5,15 @@ public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
+extension URLError {
+    /// A dropped, slow or unreachable network (Wi-Fi reconnecting, wake from sleep): worth another attempt after a pause.
+    static func isTransient(_ error: Error) -> Bool {
+        guard let url = error as? URLError else { return false }
+        return [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed]
+            .contains(url.code)
+    }
+}
+
 public struct URLSessionTransport: HTTPTransport {
     let session: URLSession
 

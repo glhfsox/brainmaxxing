@@ -10,6 +10,8 @@ public struct AnthropicClient: LLMClient {
     public static let streamingThreshold = 8192
     /// Per-request idle timeout; Opus with 64k output tokens can think for minutes before the first byte.
     public static let requestTimeout: TimeInterval = 900
+    /// Unstreamed calls (triage, <= 8192 tokens) take well under a minute; a dead connection fails after this and is retried.
+    static let unstreamedRequestTimeout: TimeInterval = 300
 
     private let apiKey: String
     private let transport: HTTPTransport
@@ -47,7 +49,8 @@ public struct AnthropicClient: LLMClient {
 
     private func send(_ request: LLMRequest, body: Data) async throws -> LLMResponse {
         guard let endpoint = Self.endpoint else { throw LLMError.invalidResponse("bad endpoint URL") }
-        var urlRequest = URLRequest(url: endpoint, timeoutInterval: Self.requestTimeout)
+        let streamed = request.maxTokens > Self.streamingThreshold
+        var urlRequest = URLRequest(url: endpoint, timeoutInterval: streamed ? Self.requestTimeout : Self.unstreamedRequestTimeout)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         urlRequest.setValue(Self.apiVersion, forHTTPHeaderField: "anthropic-version")
@@ -59,14 +62,18 @@ public struct AnthropicClient: LLMClient {
             attempt += 1
             let data: Data
             let http: HTTPURLResponse
-            let streamed = request.maxTokens > Self.streamingThreshold
             do {
                 (data, http) = try await transport.send(urlRequest)
             } catch {
-                if streamed, Self.mayHaveBeenSent(error) {
-                    try await recordEstimate(request, seen: nil, promptTokens: body.count / 3)
+                let sent = Self.mayHaveBeenSent(error)
+                // A call that may have been sent (dropped, timed out, cancelled) may have been answered and billed: record it before any retry.
+                if sent { try await recordEstimate(request, seen: nil, promptTokens: body.count / 3) }
+                // A streamed call that may have been sent is already billed at its worst case: retrying would buy it twice.
+                guard URLError.isTransient(error), !(streamed && sent), attempt < maxAttempts else {
+                    throw LLMError.transport(error.localizedDescription)
                 }
-                throw LLMError.transport(error.localizedDescription)
+                try await sleepBeforeNetworkRetry(error, attempt: attempt)
+                continue
             }
             if http.statusCode < 400, streamed {
                 // Bill first, then surface a mid-stream error or a cut-off stream.
@@ -114,6 +121,13 @@ public struct AnthropicClient: LLMClient {
         return !neverSent.contains(url.code)
     }
 
+    /// 5 s, then 10 s: long enough for a network that is reconnecting.
+    private func sleepBeforeNetworkRetry(_ error: Error, attempt: Int) async throws {
+        let delay = 5 * pow(2.0, Double(attempt - 1))
+        Self.log.warning("network error (\(error.localizedDescription, privacy: .public)), retrying in \(delay)s (attempt \(attempt))")
+        try await sleep(delay)
+    }
+
     /// Worst case of a streamed call that failed after it was sent: the prompt as reported by `message_start` (else the
     /// byte estimate as uncached input) and `max_tokens` of output, recorded with `estimated = true`.
     static func estimatedUsage(seen: LLMUsage?, promptTokens: Int, maxTokens: Int) -> LLMUsage {
@@ -127,7 +141,7 @@ public struct AnthropicClient: LLMClient {
         let usd = try await costMeter.record(
             usage: usage, model: request.model, stage: request.stage, promptName: request.promptName,
             promptVersion: request.promptVersion, runID: RunContext.runID, estimated: true)
-        Self.log.warning("\(request.stage.rawValue, privacy: .public) stream failed after sending; recorded worst case in \(usage.inputTokens) out \(usage.outputTokens) $\(usd)")
+        Self.log.warning("\(request.stage.rawValue, privacy: .public) call failed after sending; recorded worst case in \(usage.inputTokens) out \(usage.outputTokens) $\(usd)")
     }
 
     // MARK: Wire format
@@ -390,8 +404,11 @@ extension AnthropicClient: LLMStreamingClient {
             do {
                 (lines, http) = try await openLines(urlRequest)
             } catch {
-                if Self.mayHaveBeenSent(error) { try await recordEstimate(request, seen: nil, promptTokens: body.count / 3) }
-                throw LLMError.transport(error.localizedDescription)
+                let sent = Self.mayHaveBeenSent(error)
+                if sent { try await recordEstimate(request, seen: nil, promptTokens: body.count / 3) }
+                guard URLError.isTransient(error), !sent, attempt < maxAttempts else { throw LLMError.transport(error.localizedDescription) }
+                try await sleepBeforeNetworkRetry(error, attempt: attempt)
+                continue
             }
             if http.statusCode < 400 {
                 try await consume(lines, request: request, promptTokens: body.count / 3, emit: emit)

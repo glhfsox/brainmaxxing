@@ -88,6 +88,8 @@ public struct HFPapersClient: Sendable {
             do {
                 lists.append(try await daily(date: LocalDate.string(date, calendar: calendar)))
             } catch {
+                // Before HF's UTC day rolls over, the local "today" is rejected as a future date (HTTP 400): not published yet.
+                if offset == 0, error as? HFPapersError == .badStatus(400) { continue }
                 failure = error
                 break
             }

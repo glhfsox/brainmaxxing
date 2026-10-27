@@ -21,6 +21,19 @@ public struct TriageItem: Codable, Sendable, Equatable {
 public struct TriageResult: Codable, Sendable, Equatable {
     public var results: [TriageItem]
     public init(results: [TriageItem]) { self.results = results }
+
+    enum CodingKeys: String, CodingKey { case results }
+
+    /// An item that does not decode (a field missing or of the wrong type) is dropped, so its paper counts as unscored
+    /// while the rest of the batch is kept. A missing `results` array still fails the whole input.
+    public init(from decoder: Decoder) throws {
+        results = try decoder.container(keyedBy: CodingKeys.self).decode([Lenient].self, forKey: .results).compactMap(\.item)
+    }
+
+    private struct Lenient: Decodable {
+        var item: TriageItem?
+        init(from decoder: Decoder) throws { item = try? TriageItem(from: decoder) }
+    }
 }
 
 public enum TriageError: LocalizedError, Equatable {
@@ -175,8 +188,9 @@ public enum Triage {
     /// time until a call returns a response, so that call writes the cached system prefix and the rest read it instead
     /// of each paying the cache write.
     /// Budget exhaustion and auth errors (401/403) stop scheduling with `partial = true`; batches already in flight
-    /// finish and are stored. Another failed batch is skipped and recorded. A batch cut off by `max_tokens` is split in
-    /// two and each half retried once; a half that is still cut off is counted as unscored. When the task is cancelled
+    /// finish and are stored. Another failed batch is skipped and recorded. A batch cut off by `max_tokens` or whose tool
+    /// input does not decode is split in two and each half retried once; a half that is still cut off is counted as
+    /// unscored, one that is still malformed is a failed batch. Single malformed items are unscored. When the task is cancelled
     /// no new batch starts and late results are dropped; the outcome holds what was stored.
     /// Store writes and `outcome` changes happen in this task as results arrive; `scores` are sorted by paper id.
     /// `feedbackExamples` are read once by the caller and frozen for the run, so every batch shares the cached system prefix.
@@ -199,6 +213,15 @@ public enum Triage {
         var warm = false     // a call has returned a response, so the system prefix is cached
         var stopped = false  // a fatal error or cancellation: no new batches
 
+        /// Queues the two halves of `batch` next; false when it already is a half or a single paper.
+        func split(_ batch: [RawPaper], isHalf: Bool, _ reason: String) -> Bool {
+            guard !isHalf, batch.count > 1 else { return false }
+            log.warning("triage batch starting \(batch.first?.id ?? "", privacy: .public) \(reason, privacy: .public); splitting")
+            let mid = batch.count / 2
+            queue.insert(contentsOf: [(Array(batch[..<mid]), true), (Array(batch[mid...]), true)], at: next)
+            return true
+        }
+
         func apply(_ batch: [RawPaper], isHalf: Bool, _ result: BatchCall) async throws {
             if Task.isCancelled {
                 // A cancelled task cannot write to the store; what is stored so far is the outcome.
@@ -209,15 +232,16 @@ public enum Triage {
             switch result {
             case .truncated:
                 warm = true
-                if !isHalf, batch.count > 1 {
-                    log.warning("triage batch starting \(batch.first?.id ?? "", privacy: .public) hit max_tokens; splitting")
-                    let mid = batch.count / 2
-                    queue.insert(contentsOf: [(Array(batch[..<mid]), true), (Array(batch[mid...]), true)], at: next)
-                } else {
+                if !split(batch, isHalf: isHalf, "hit max_tokens") {
                     log.warning("triage batch starting \(batch.first?.id ?? "", privacy: .public) hit max_tokens again; \(batch.count) papers unscored")
                     outcome.unscored += batch.count
                 }
             case let .failed(error):
+                if case LLMError.invalidToolInput = error {
+                    warm = true
+                    // A malformed answer is usually a one-off: retry the papers as two halves before giving up on them.
+                    if split(batch, isHalf: isHalf, "returned malformed tool input") { return }
+                }
                 if error is CancellationError {
                     stopped = true
                     outcome.partial = true

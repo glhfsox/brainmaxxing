@@ -171,9 +171,40 @@ public struct AnthropicClient: LLMClient {
             case let .tool(name): body["tool_choice"] = .object(["type": .string("tool"), "name": .string(name)])
             }
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(JSONValue.object(body))
+        let leaf = JSONEncoder()
+        leaf.outputFormatting = [.withoutEscapingSlashes]
+        var out = Data()
+        try write(.object(body), into: &out, leaf: leaf)
+        return out
+    }
+
+    /// Keys sorted, except a JSON Schema `properties` object, written in its sibling `required` order. A strict tool's input
+    /// is generated in `properties` order: alphabetical order made Opus 5.5 start the digest with `clusters` and each paper
+    /// with `caveats`, and 4 of 6 such calls came back as a placeholder digest.
+    private static func write(_ value: JSONValue, order: [String] = [], into out: inout Data, leaf: JSONEncoder) throws {
+        switch value {
+        case let .array(items):
+            out.append(UInt8(ascii: "["))
+            for (i, item) in items.enumerated() {
+                if i > 0 { out.append(UInt8(ascii: ",")) }
+                try write(item, into: &out, leaf: leaf)
+            }
+            out.append(UInt8(ascii: "]"))
+        case let .object(object):
+            var required: [String] = []
+            if case let .array(names)? = object["required"] { required = names.compactMap(\.stringValue) }
+            let keys = order.filter { object[$0] != nil } + object.keys.filter { !order.contains($0) }.sorted()
+            out.append(UInt8(ascii: "{"))
+            for (i, key) in keys.enumerated() {
+                if i > 0 { out.append(UInt8(ascii: ",")) }
+                out += try leaf.encode(key)
+                out.append(UInt8(ascii: ":"))
+                try write(object[key] ?? .null, order: key == "properties" ? required : [], into: &out, leaf: leaf)
+            }
+            out.append(UInt8(ascii: "}"))
+        default:
+            out += try leaf.encode(value)
+        }
     }
 
     private static func textBlock(_ text: String, cache: Bool) -> JSONValue {

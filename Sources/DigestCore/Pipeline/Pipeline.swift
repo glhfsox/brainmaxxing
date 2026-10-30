@@ -406,8 +406,11 @@ public struct Pipeline: Sendable {
             let request = try DigestWriter.request(prompt: prompt, system: try DigestWriter.systemText(prompt, config: config),
                                                    bundle: bundle, model: config.models.digest)
             await self.report(RunProgress(stage: .digest, done: 0, total: papers.count, topic: config.models.digest))
-            let output = try await DigestWriter.call(request, toolName: prompt.toolName ?? "", llm: llm)
+            let (output, response) = try await DigestWriter.respond(request, toolName: prompt.toolName ?? "", llm: llm)
             let (clusters, digestPapers) = DigestWriter.normalize(output, papers: papers)
+            if digestPapers.contains(where: \.modelOmitted) { archiveDigestResponse(response) }
+            // Run 20261029-112536-3504 stored a "placeholder" answer with every paper filled from triage and shown for good.
+            guard digestPapers.contains(where: { !$0.modelOmitted }) else { throw DigestError.nothingWritten }
             digest = Digest(title: output.title.trimmingCharacters(in: .whitespacesAndNewlines),
                             summary: output.summary.trimmingCharacters(in: .whitespacesAndNewlines), clusters: clusters,
                             papers: digestPapers, hfSection: DigestWriter.normalizeHF(output.hfSection, listed: hf),
@@ -419,6 +422,16 @@ public struct Pipeline: Sendable {
         digest.costUSD = try await store.costByStage(runID: report.runID).values.reduce(0, +)
         digest.edition = try await store.saveDigest(digest)
         return digest
+    }
+
+    /// `raw/<run_id>/digest-response.json` for a digest that left papers out, so the cause can be read later. Diagnostic only:
+    /// a failed write is logged, never thrown.
+    private func archiveDigestResponse(_ response: LLMResponse) {
+        do {
+            try RawArchive(root: AppPaths(home: store.home).raw).save(try DigestWriter.responseJSON(response), name: "digest-response.json")
+        } catch {
+            Self.log.warning("could not archive the digest response: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// A title for a progress line: about 80 characters, "..." when cut.

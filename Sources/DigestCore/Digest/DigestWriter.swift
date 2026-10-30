@@ -7,12 +7,15 @@ public enum DigestError: LocalizedError, Equatable {
     case noToolCall
     /// `stop_reason == "max_tokens"`: lower `top_n` or raise `max_tokens` in a new prompt version.
     case outputTruncated
+    /// The tool call wrote up none of the selected papers; storing it would mark them all shown.
+    case nothingWritten
 
     public var errorDescription: String? {
         switch self {
         case let .promptWithoutTool(name): "prompt \(name) declares no tool_name/schema; the digest needs both"
         case .noToolCall: "the model did not call the digest tool (after one retry)"
         case .outputTruncated: "the digest output hit max_tokens and was cut off; lower top_n or raise max_tokens in a new prompt version"
+        case .nothingWritten: "the model's digest covered none of the selected papers; nothing was stored"
         }
     }
 }
@@ -118,12 +121,18 @@ public enum DigestWriter {
 
     /// One call; without a `digest` tool call, one retry with the assistant turn and `retryInstruction` appended.
     public static func call(_ initial: LLMRequest, toolName: String, llm: LLMClient) async throws -> DigestToolOutput {
+        try await respond(initial, toolName: toolName, llm: llm).output
+    }
+
+    /// `call`, also returning the response the output came from (archived when it leaves papers out).
+    static func respond(_ initial: LLMRequest, toolName: String, llm: LLMClient) async throws
+        -> (output: DigestToolOutput, response: LLMResponse) {
         var request = initial
         for attempt in 0..<2 {
             let response = try await llm.complete(request)
             if response.stopReason == "max_tokens" { throw DigestError.outputTruncated }
             let called = response.content.contains { if case let .toolUse(_, name, _) = $0 { name == toolName } else { false } }
-            if called { return try response.toolInput(toolName, as: DigestToolOutput.self) }
+            if called { return (try response.toolInput(toolName, as: DigestToolOutput.self), response) }
             guard attempt == 0 else { break }
             log.warning("digest response without a tool call (stop_reason \(response.stopReason, privacy: .public)); retrying once")
             let texts = response.content.filter { if case .text = $0 { true } else { false } }
@@ -132,6 +141,26 @@ public enum DigestWriter {
             request.messages.append(LLMMessage(role: .user, content: [.text(retryInstruction, cache: false)]))
         }
         throw DigestError.noToolCall
+    }
+
+    /// The response body as diagnosed later: stop reason, model, usage and every content block (text, tool input, thinking).
+    static func responseJSON(_ r: LLMResponse) throws -> Data {
+        let blocks: [JSONValue] = r.content.map { block in
+            switch block {
+            case let .text(text, _): .object(["type": .string("text"), "text": .string(text)])
+            case let .toolUse(id, name, input): .object(["type": .string("tool_use"), "id": .string(id), "name": .string(name), "input": input])
+            case let .toolResult(id, content, _): .object(["type": .string("tool_result"), "tool_use_id": .string(id), "content": .string(content)])
+            case let .opaque(raw): raw
+            }
+        }
+        let u = r.usage
+        let usage: [String: JSONValue] = ["input_tokens": .number(Double(u.inputTokens)), "output_tokens": .number(Double(u.outputTokens)),
+                                          "cache_read_input_tokens": .number(Double(u.cacheReadTokens)),
+                                          "cache_creation_input_tokens": .number(Double(u.cacheWriteTokens))]
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
+        return try e.encode(JSONValue.object(["stop_reason": .string(r.stopReason), "model": .string(r.model), "usage": .object(usage),
+                                              "content": .array(blocks)]))
     }
 
     // MARK: Validation

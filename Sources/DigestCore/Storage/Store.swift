@@ -77,11 +77,15 @@ public actor Store {
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             home = url.deletingLastPathComponent()
-            pool = try DatabasePool(path: url.path)
+            var configuration = Configuration()
+            configuration.busyMode = .timeout(5)  // the app, digest-cli and DigestMCP write this file; wait for a writer, don't fail
+            pool = try DatabasePool(path: url.path, configuration: configuration)
             try Store.migrator.migrate(pool)
         } catch {
             throw StoreError.open(url.path, error.localizedDescription)
         }
+        // Best effort: a store that can't be written to still opens.
+        try? pool.write { try Store.closeAbandonedRuns($0) }
     }
 
     // MARK: Migrations (append-only: never edit a registered migration, add a new one)
@@ -344,6 +348,10 @@ public actor Store {
             // Live progress of the run (`RunProgress` JSON), for the app's "what is it doing now" line.
             try db.execute(sql: "ALTER TABLE runs ADD COLUMN progress TEXT")
         }
+        m.registerMigration("v9") { db in
+            // The process of a running run (tells a dead `running` row from a live one); triage lookups by paper.
+            try db.execute(sql: "ALTER TABLE runs ADD COLUMN pid INTEGER; CREATE INDEX triage_scores_paper ON triage_scores(paper_id)")
+        }
         return m
     }
 
@@ -439,8 +447,8 @@ public actor Store {
         let countsJSON = try Store.json(RunCounts())
         try await pool.write { db in
             try db.execute(sql: """
-                INSERT INTO runs (id, started_at, status, force, since, stages, counts) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, arguments: [id, startedAt, RunStatus.running.rawValue, force, since, stagesText, countsJSON])
+                INSERT INTO runs (id, started_at, status, force, since, stages, counts, pid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [id, startedAt, RunStatus.running.rawValue, force, since, stagesText, countsJSON, getpid()])
         }
     }
 
@@ -471,8 +479,8 @@ public actor Store {
     /// Marks a finished run as running again (`run --stage digest` re-runs a stage of an existing run).
     public func reopenRun(_ id: String) async throws {
         try await pool.write { db in
-            try db.execute(sql: "UPDATE runs SET status = ?, finished_at = NULL, progress = NULL WHERE id = ?",
-                           arguments: [RunStatus.running.rawValue, id])
+            try db.execute(sql: "UPDATE runs SET status = ?, finished_at = NULL, progress = NULL, pid = ? WHERE id = ?",
+                           arguments: [RunStatus.running.rawValue, getpid(), id])
         }
     }
 
@@ -505,12 +513,6 @@ public actor Store {
         let progressJSON = try Store.json(progress)
         try await pool.write { db in
             try db.execute(sql: "UPDATE runs SET progress = ? WHERE id = ?", arguments: [progressJSON, id])
-        }
-    }
-
-    public func markRun(_ id: String, status: RunStatus) async throws {
-        try await pool.write { db in
-            try db.execute(sql: "UPDATE runs SET status = ? WHERE id = ?", arguments: [status.rawValue, id])
         }
     }
 
@@ -693,9 +695,9 @@ public actor Store {
                 FROM triage_scores t JOIN runs r ON r.id = t.run_id JOIN papers ON papers.id = t.paper_id
                 WHERE t.scored_in_run IS NULL AND papers.published >= ?
                   AND NOT EXISTS (SELECT 1 FROM shown_papers sp WHERE sp.paper_id = t.paper_id)
-                  -- A journal paper whose DOI an arXiv paper carries is that paper's copy; arXiv wins.
+                  -- A journal paper whose DOI an arXiv paper carries is that paper's copy; arXiv wins. (`a.doi IS NOT NULL` lets the partial index papers_doi serve it.)
                   AND NOT (papers.source != 'arxiv' AND papers.doi IS NOT NULL AND EXISTS (
-                      SELECT 1 FROM papers a WHERE lower(a.doi) = lower(papers.doi) AND a.source = 'arxiv' AND a.id != papers.id))
+                      SELECT 1 FROM papers a WHERE a.doi IS NOT NULL AND lower(a.doi) = lower(papers.doi) AND a.source = 'arxiv' AND a.id != papers.id))
                 ORDER BY r.started_at DESC
                 """, arguments: [windowStart]).map { row in
                 (paper: try Store.paper(from: row), score: (row["triage_score"] as Int?) ?? 0, scoredInRunID: (row["scored_run"] as String?) ?? "")

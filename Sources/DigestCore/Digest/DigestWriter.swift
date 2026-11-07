@@ -57,7 +57,9 @@ public enum DigestWriter {
             let text = p.fullText.flatMap { p.source == nil ? nil : $0 }
             let authors = paper.authors.count > maxAuthors
                 ? paper.authors.prefix(maxAuthors).joined(separator: ", ") + " et al." : paper.authors.joined(separator: ", ")
-            out += "<paper id=\"\(attr(paper.id))\" rank=\"\(p.ranked.rank ?? i + 1)\" score=\"\(p.ranked.score)\""
+            out += "<paper id=\"\(attr(paper.id))\""
+                + (p.ranked.trendingUpvotes.map { " trending_upvotes=\"\($0)\"" } ?? "")
+                + " rank=\"\(p.ranked.rank ?? i + 1)\" score=\"\(p.ranked.score)\""
                 + " tags=\"\(attr(p.ranked.tags.joined(separator: ", ")))\""
                 + " primary_category=\"\(attr(paper.primaryCategory ?? paper.categories.first ?? ""))\""
                 + (paper.venue.map { " venue=\"\(attr($0))\"" } ?? "")
@@ -206,7 +208,8 @@ public enum DigestWriter {
             guard let m = byID[paper.id] else {
                 return DigestPaper(id: paper.id, clusterID: claimed[paper.id] ?? "", essence: b.ranked.oneLine, detail: "", whyItMatters: "",
                                    caveats: "", figureIndex: 0, mermaid: "", title: paper.title, authors: paper.authors,
-                                   score: b.ranked.score, tags: b.ranked.tags, links: links, figure: nil, modelOmitted: true, venue: paper.venue)
+                                   score: b.ranked.score, tags: b.ranked.tags, links: links, figure: nil, modelOmitted: true, venue: paper.venue,
+                                   trendingUpvotes: b.ranked.trendingUpvotes)
             }
             let figure = figures.first { $0.index == m.figureIndex }
             return DigestPaper(
@@ -215,7 +218,7 @@ public enum DigestWriter {
                 whyItMatters: m.whyItMatters.trimmingCharacters(in: .whitespacesAndNewlines),
                 caveats: m.caveats.trimmingCharacters(in: .whitespacesAndNewlines), figureIndex: figure == nil ? 0 : m.figureIndex,
                 mermaid: bareMermaid(m.mermaid), title: paper.title, authors: paper.authors, score: b.ranked.score, tags: b.ranked.tags,
-                links: links, figure: figure, modelOmitted: false, venue: paper.venue)
+                links: links, figure: figure, modelOmitted: false, venue: paper.venue, trendingUpvotes: b.ranked.trendingUpvotes)
         }
         return (clusters, result)
     }

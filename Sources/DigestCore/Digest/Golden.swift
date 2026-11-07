@@ -1,7 +1,8 @@
 import Foundation
 
 /// Golden-day export for prompt evals. Layout under `<root>/<YYYY-MM-DD>/`:
-/// `papers.json`, `triage_golden.json`, `selected.json`, `fulltext/<id>.txt`, `figures.json`, `config.json`.
+/// `papers.json`, `triage_golden.json`, `selected.json`, `fulltext/<id>.txt`, `figures.json`, `config.json`, and `trending.json`
+/// when the run promoted trending papers.
 /// `digest_golden.json` is the user's to add; an existing `triage_golden.json` (hand-edited) is never overwritten.
 public enum Golden {
     /// `one_line` / `tags` are optional: hand-made or older files may omit them.
@@ -18,6 +19,16 @@ public enum Golden {
         public var index: Int
         public var caption: String
         enum CodingKeys: String, CodingKey { case paperID = "paper_id", index, caption }
+    }
+
+    /// `trending.json` entry: a promoted HF paper with what the bundle carries for it. Not in `papers.json` / `triage_golden.json`.
+    public struct TrendingEntry: Codable, Sendable, Equatable {
+        public var paper: RawPaper
+        public var upvotes: Int
+        public var score: Int
+        public var oneLine: String
+        public var tags: [String]
+        enum CodingKeys: String, CodingKey { case paper, upvotes, score, oneLine = "one_line", tags }
     }
 
     public struct DayConfig: Codable, Sendable, Equatable {
@@ -48,8 +59,9 @@ public enum Golden {
         try fm.createDirectory(at: dir.appendingPathComponent("fulltext"), withIntermediateDirectories: true)
 
         let listed = try await store.rankedPapers(runID: runID)
-        let scored = listed.filter { $0.scoredInRunID == runID }
-        // What triage saw: papers scored by this run plus the ones first seen here and left unscored.
+        // Selected papers carried over from an earlier run's triage count too: the digest eval needs them in both files.
+        let scored = listed.filter { $0.scoredInRunID == runID || $0.selected }
+        // What triage saw: papers scored by this run (and the selected carry-overs) plus the ones first seen here and left unscored.
         var seen = Dictionary(scored.map { ($0.paper.id, $0.paper) }, uniquingKeysWith: { a, _ in a })
         let firstSeen = try await store.papers(firstSeenIn: runID)
         let untriaged = try await store.untriagedIDs(among: firstSeen.map(\.id))
@@ -65,8 +77,14 @@ public enum Golden {
         let selected = listed.filter(\.selected).sorted { ($0.rank ?? .max) < ($1.rank ?? .max) }
         try write(selected.map(\.paper.id), to: dir.appendingPathComponent("selected.json"))
 
+        let trending = try await store.trendingPapers(runID: runID)
+        if !trending.isEmpty {
+            try write(trending.map { TrendingEntry(paper: $0.paper, upvotes: $0.trendingUpvotes ?? 0, score: $0.score, oneLine: $0.oneLine,
+                                                   tags: $0.tags) }, to: dir.appendingPathComponent("trending.json"))
+        }
+
         var figures: [FigureEntry] = []
-        for p in selected {
+        for p in selected + trending {
             guard let text = try await store.fullText(paperID: p.paper.id) else { continue }
             try Data(FullText.truncate(text, maxChars: config.fulltextMaxChars).utf8)
                 .write(to: dir.appendingPathComponent("fulltext/\(FullText.fileSafe(p.paper.id)).txt"), options: .atomic)

@@ -95,10 +95,12 @@ public struct DigestPaper: Codable, Sendable, Equatable {
     public var modelOmitted: Bool
     /// Copied from the paper (OpenAlex journal papers); omitted from JSON when nil.
     public var venue: String?
+    /// HF upvotes of a paper promoted as trending; omitted from JSON when nil.
+    public var trendingUpvotes: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, clusterID = "cluster_id", essence, detail, whyItMatters = "why_it_matters", caveats, figureIndex = "figure_index", mermaid
-        case title, authors, score, tags, links, figure, modelOmitted, venue
+        case title, authors, score, tags, links, figure, modelOmitted, venue, trendingUpvotes = "trending_upvotes"
     }
 }
 

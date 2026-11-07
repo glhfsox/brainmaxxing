@@ -111,6 +111,10 @@ public struct Config: Codable, Sendable, Equatable {
     public var hfTopK: Int
     /// Triage batches in flight at once after the first; clamped to 1...8 where it is used.
     public var triageConcurrency: Int
+    /// HF Daily Papers promoted into the selection as trending; 0 turns promotion off.
+    public var trendingMax: Int
+    /// Upvotes an HF paper needs to be promoted.
+    public var trendingMinUpvotes: Int
 
     public init(
         categories: [String] = Config.defaultCategories,
@@ -131,7 +135,9 @@ public struct Config: Codable, Sendable, Equatable {
         openalexSubfields: [String] = Config.defaultOpenAlexSubfields,
         openalexMaxPerRun: Int = 1000,
         hfTopK: Int = 10,
-        triageConcurrency: Int = 4
+        triageConcurrency: Int = 4,
+        trendingMax: Int = 2,
+        trendingMinUpvotes: Int = 100
     ) {
         self.categories = categories
         self.interestProfile = interestProfile
@@ -152,6 +158,8 @@ public struct Config: Codable, Sendable, Equatable {
         self.openalexMaxPerRun = openalexMaxPerRun
         self.hfTopK = hfTopK
         self.triageConcurrency = triageConcurrency
+        self.trendingMax = trendingMax
+        self.trendingMinUpvotes = trendingMinUpvotes
     }
 
     enum CodingKeys: String, CodingKey {
@@ -174,6 +182,8 @@ public struct Config: Codable, Sendable, Equatable {
         case openalexMaxPerRun = "openalex_max_per_run"
         case hfTopK = "hf_top_k"
         case triageConcurrency = "triage_concurrency"
+        case trendingMax = "trending_max"
+        case trendingMinUpvotes = "trending_min_upvotes"
     }
 
     public init(from decoder: Decoder) throws {
@@ -198,6 +208,8 @@ public struct Config: Codable, Sendable, Equatable {
         openalexMaxPerRun = try c.decodeIfPresent(Int.self, forKey: .openalexMaxPerRun) ?? d.openalexMaxPerRun
         hfTopK = try c.decodeIfPresent(Int.self, forKey: .hfTopK) ?? d.hfTopK
         triageConcurrency = try c.decodeIfPresent(Int.self, forKey: .triageConcurrency) ?? d.triageConcurrency
+        trendingMax = try c.decodeIfPresent(Int.self, forKey: .trendingMax) ?? d.trendingMax
+        trendingMinUpvotes = try c.decodeIfPresent(Int.self, forKey: .trendingMinUpvotes) ?? d.trendingMinUpvotes
     }
 
     /// Reads `config.json` from `home`; a missing file means all defaults.

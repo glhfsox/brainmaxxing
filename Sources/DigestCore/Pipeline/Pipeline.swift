@@ -289,7 +289,20 @@ public struct Pipeline: Sendable {
     private func afterSelect(_ report: inout RunReport, _ promptVersions: inout [String: Int], startedAt: Date, stages: Set<Stage>,
                              force: Bool) async throws {
         guard stages.contains(.fulltext) else { return }
-        let selected = try await store.rankedPapers(runID: report.runID, selectedOnly: true)
+        let ranked = try await store.rankedPapers(runID: report.runID, selectedOnly: true)
+        // Trending: kept from an earlier invocation of this run (`run --stage digest`), else promoted from HF now.
+        var trending = try await store.trendingPapers(runID: report.runID)
+        var hf: [HFDailyPaper] = []
+        // The "nothing new" digest has no HF section and nothing to promote.
+        if !ranked.isEmpty, stages.contains(.digest) {
+            let (candidates, failed) = try await hfCandidates(excluding: Set((ranked + trending).map(\.paper.id)), report: &report,
+                                                              startedAt: startedAt)
+            if trending.isEmpty, !failed { trending = try await promoteTrending(candidates, after: ranked.count, runID: report.runID) }
+            let promoted = Set(trending.map(\.paper.id))
+            hf = Array(candidates.filter { !promoted.contains($0.arxivID) }.prefix(config.hfTopK))
+            report.counts.hf = hf.count
+        }
+        let selected = ranked + trending
         report.counts.fulltext = try await fetchFullTexts(selected)
         try await store.updateRunCounts(report.runID, counts: report.counts)
         try await store.markStageReached(report.runID, stage: .fulltext)
@@ -300,8 +313,6 @@ public struct Pipeline: Sendable {
             report.partial = true
             return
         }
-        // The "nothing new" digest has no HF section.
-        let hf = selected.isEmpty ? [] : try await hfSection(excluding: Set(selected.map(\.paper.id)), report: &report, startedAt: startedAt)
         do {
             let digest = try await writeDigest(selected, hf: hf, report: report, promptVersions: &promptVersions, startedAt: startedAt)
             report.counts.written = digest?.papers.filter { !$0.modelOmitted }.count ?? 0
@@ -318,29 +329,46 @@ public struct Pipeline: Sendable {
         }
     }
 
-    /// HF Daily Papers for `<hf_papers>`: not in an earlier digest's HF section, not shown in an earlier
-    /// digest's main list, not in today's ranked list. Kept papers are stored if absent. A failure is a line in `error_summary`, never partial.
-    private func hfSection(excluding selected: Set<String>, report: inout RunReport, startedAt: Date) async throws -> [HFDailyPaper] {
-        guard let hfPapers else { return [] }
+    /// HF Daily Papers candidates for trending and `<hf_papers>` (the one HF fetch of a run): not in an earlier digest's HF
+    /// section, not shown in an earlier digest's main list, not in today's selection; `hf_top_k + trending_max` of them by
+    /// upvotes. Kept papers are stored if absent. A failure is a line in `error_summary`, never partial; `failed` turns promotion off.
+    private func hfCandidates(excluding selected: Set<String>, report: inout RunReport, startedAt: Date) async throws
+        -> (papers: [HFDailyPaper], failed: Bool) {
+        guard let hfPapers else { return ([], false) }
         do {
             let excluded = try await store.hfSectionIDs(excludingRunID: report.runID)
                 .union(try await store.shownPaperIDs()).union(selected)
-            let (kept, failure) = await hfPapers.candidates(day: startedAt, excluding: excluded, topK: config.hfTopK)
+            let (kept, failure) = await hfPapers.candidates(day: startedAt, excluding: excluded,
+                                                            topK: config.hfTopK + max(0, config.trendingMax))
             if let failure {
                 if Task.isCancelled { throw PipelineError.stoppedByUser }
                 Self.log.error("HF Daily Papers failed: \(failure.localizedDescription, privacy: .public); keeping \(kept.count)")
                 report.warnings.append(PipelineError.sourceFailed(.hfPapers, failure.localizedDescription).localizedDescription)
             }
             try await store.insertPapersIfAbsent(kept.map { $0.rawPaper(listedOn: startedAt) })
-            report.counts.hf = kept.count
-            try await store.updateRunCounts(report.runID, counts: report.counts)
-            return kept
+            return (kept, failure != nil)
         } catch {
             if Task.isCancelled { throw PipelineError.stoppedByUser }
             Self.log.error("HF Daily Papers failed: \(error.localizedDescription, privacy: .public)")
             report.warnings.append(PipelineError.sourceFailed(.hfPapers, error.localizedDescription).localizedDescription)
-            return []
+            return ([], true)
         }
+    }
+
+    /// The first `trending_max` candidates with `>= trending_min_upvotes`, ranked after the selection and stored for the run.
+    /// Score, note and tags come from the paper's triage when it has one, else score 0 and the HF summary.
+    private func promoteTrending(_ candidates: [HFDailyPaper], after count: Int, runID: String) async throws -> [RankedPaper] {
+        let picked = candidates.prefix { $0.upvotes >= config.trendingMinUpvotes }.prefix(max(0, config.trendingMax))
+        var out: [RankedPaper] = []
+        for (i, c) in picked.enumerated() {
+            guard let paper = try await store.paper(id: c.arxivID) else { continue }
+            let triage = try await store.latestTriage(paperID: c.arxivID)
+            out.append(RankedPaper(paper: paper, score: triage?.score ?? 0, oneLine: triage?.oneLine ?? c.summary, tags: triage?.tags ?? [],
+                                   selected: true, rank: count + i + 1, trendingUpvotes: c.upvotes))
+        }
+        if !out.isEmpty { Self.log.info("promoted \(out.count) trending HF papers") }
+        try await store.saveTrending(runID: runID, out)
+        return out
     }
 
     /// Errors the same input reproduces (no retry the same day) vs. transient ones (transport, 5xx/529, stream

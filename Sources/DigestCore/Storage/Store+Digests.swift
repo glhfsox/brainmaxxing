@@ -183,6 +183,55 @@ extension Store {
         }
     }
 
+    // MARK: Trending
+
+    /// `trending_papers`: the HF papers a run promoted into its selection, so `run --stage digest` keeps them. Kept apart from
+    /// `triage_scores` because they are not triage results (novelty, the pool and goldens read that table).
+    static func registerTrendingMigration(_ m: inout DatabaseMigrator) {
+        m.registerMigration("v10") { db in
+            try db.execute(sql: """
+                CREATE TABLE trending_papers (
+                    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+                    rank INTEGER NOT NULL,
+                    upvotes INTEGER NOT NULL,
+                    score INTEGER NOT NULL,
+                    one_line TEXT NOT NULL,
+                    tags TEXT NOT NULL,
+                    PRIMARY KEY (run_id, paper_id)
+                )
+                """)
+        }
+    }
+
+    /// Replaces the run's trending papers (`rank`, `trendingUpvotes` and the triage fields as given).
+    public func saveTrending(runID: String, _ papers: [RankedPaper]) async throws {
+        let rows = try papers.map { ($0, try Store.json($0.tags)) }
+        try await pool.write { db in
+            try db.execute(sql: "DELETE FROM trending_papers WHERE run_id = ?", arguments: [runID])
+            for (p, tags) in rows {
+                try db.execute(sql: """
+                    INSERT INTO trending_papers (run_id, paper_id, rank, upvotes, score, one_line, tags) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [runID, p.paper.id, p.rank, p.trendingUpvotes ?? 0, p.score, p.oneLine, tags])
+            }
+        }
+    }
+
+    /// The run's trending papers by rank, as selected papers carrying `trendingUpvotes`.
+    public func trendingPapers(runID: String) async throws -> [RankedPaper] {
+        try await pool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT papers.*, t.rank AS trending_rank, t.upvotes, t.score AS trending_score, t.one_line AS trending_one_line,
+                       t.tags AS trending_tags
+                FROM trending_papers t JOIN papers ON papers.id = t.paper_id WHERE t.run_id = ? ORDER BY t.rank
+                """, arguments: [runID]).map { row in
+                RankedPaper(paper: try Store.paper(from: row), score: row["trending_score"] ?? 0, oneLine: row["trending_one_line"] ?? "",
+                            tags: try Store.decode([String].self, row["trending_tags"]), selected: true, rank: row["trending_rank"],
+                            trendingUpvotes: row["upvotes"])
+            }
+        }
+    }
+
     private static func digest(from row: Row) throws -> Digest {
         var digest = try decodeDigest(row["json"] ?? "")
         digest.edition = row["edition"] ?? 1

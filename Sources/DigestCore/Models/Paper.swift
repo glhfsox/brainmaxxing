@@ -56,8 +56,11 @@ public struct RankedPaper: Sendable, Equatable {
     public var rank: Int?
     /// The run whose triage produced `score`; differs from the listing run for carried-over papers.
     public var scoredInRunID: String?
+    /// Set on an HF Daily Papers paper promoted into the selection as trending: its upvotes.
+    public var trendingUpvotes: Int?
 
-    public init(paper: RawPaper, score: Int, oneLine: String, tags: [String], selected: Bool, rank: Int?, scoredInRunID: String? = nil) {
+    public init(paper: RawPaper, score: Int, oneLine: String, tags: [String], selected: Bool, rank: Int?, scoredInRunID: String? = nil,
+                trendingUpvotes: Int? = nil) {
         self.paper = paper
         self.score = score
         self.oneLine = oneLine
@@ -65,5 +68,6 @@ public struct RankedPaper: Sendable, Equatable {
         self.selected = selected
         self.rank = rank
         self.scoredInRunID = scoredInRunID
+        self.trendingUpvotes = trendingUpvotes
     }
 }

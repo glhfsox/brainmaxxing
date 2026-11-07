@@ -28,6 +28,7 @@ public enum DigestMarkdown {
         var out = "### \(rank). \(p.title)\n\n"
         var meta = ["`\(p.id)`", "score \(p.score)"]
         if !p.tags.isEmpty { meta.append(p.tags.joined(separator: ", ")) }
+        if let n = p.trendingUpvotes { meta.append("Trending - \(n) upvotes") }
         for (name, url) in [("abs", p.links.abs), ("html", p.links.html), ("pdf", p.links.pdf)] {
             if let url { meta.append("[\(name)](\(url.absoluteString))") }
         }

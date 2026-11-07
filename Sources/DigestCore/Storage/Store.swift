@@ -352,6 +352,7 @@ public actor Store {
             // The process of a running run (tells a dead `running` row from a live one); triage lookups by paper.
             try db.execute(sql: "ALTER TABLE runs ADD COLUMN pid INTEGER; CREATE INDEX triage_scores_paper ON triage_scores(paper_id)")
         }
+        registerTrendingMigration(&m)
         return m
     }
 

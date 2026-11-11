@@ -15,6 +15,8 @@ public enum PipelineError: LocalizedError {
     case digestFailedToday(runID: String, reason: String)
     /// The run's task was cancelled (`digest-cli` got SIGTERM / SIGINT); the run is stored as partial.
     case stoppedByUser
+    /// Another process's run is in flight; `--force` does not override it.
+    case alreadyRunning(runID: String)
 
     public var errorDescription: String? {
         switch self {
@@ -28,6 +30,7 @@ public enum PipelineError: LocalizedError {
         case let .digestFailedToday(runID, reason):
             "digest skipped: run \(runID) failed it today with an error a retry would repeat (\(reason)); use --force to try again"
         case .stoppedByUser: "stopped by user"
+        case let .alreadyRunning(runID): "run \(runID) is already in progress"
         }
     }
 }

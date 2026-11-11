@@ -123,6 +123,11 @@ struct Run: AsyncParsableCommand {
                         Console.out(error.localizedDescription)
                         return
                     }
+                    // Another process is on it (the app's catch-up or a manual run): a skipped fire, not a failed one.
+                    if ifDue, case .alreadyRunning = error {
+                        Console.out("\(Date().formatted(.iso8601)) if-due: skip, \(error.localizedDescription)")
+                        return
+                    }
                     throw error
                 }
                 try await printReport(report, store: env.store, home: env.paths.home)

@@ -353,6 +353,7 @@ public actor Store {
             try db.execute(sql: "ALTER TABLE runs ADD COLUMN pid INTEGER; CREATE INDEX triage_scores_paper ON triage_scores(paper_id)")
         }
         registerTrendingMigration(&m)
+        registerRunClaimMigration(&m)
         return m
     }
 
@@ -443,13 +444,15 @@ public actor Store {
 
     // MARK: Runs
 
+    /// Throws `PipelineError.alreadyRunning` while another process's run is in flight (`claimRunSlot`).
     public func startRun(id: String, startedAt: Date, force: Bool, since: Date?, stages: Set<Stage>) async throws {
         let stagesText = stages.sorted().map(\.rawValue).joined(separator: ",")
         let countsJSON = try Store.json(RunCounts())
         try await pool.write { db in
+            try Store.claimRunSlot(db)
             try db.execute(sql: """
-                INSERT INTO runs (id, started_at, status, force, since, stages, counts, pid) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """, arguments: [id, startedAt, RunStatus.running.rawValue, force, since, stagesText, countsJSON, getpid()])
+                INSERT INTO runs (id, started_at, status, force, since, stages, counts, pid, claimed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [id, startedAt, RunStatus.running.rawValue, force, since, stagesText, countsJSON, getpid(), Date()])
         }
     }
 
@@ -477,11 +480,12 @@ public actor Store {
         }
     }
 
-    /// Marks a finished run as running again (`run --stage digest` re-runs a stage of an existing run).
+    /// Marks a finished run as running again (`run --stage digest` re-runs a stage of an existing run); guarded like `startRun`.
     public func reopenRun(_ id: String) async throws {
         try await pool.write { db in
-            try db.execute(sql: "UPDATE runs SET status = ?, finished_at = NULL, progress = NULL, pid = ? WHERE id = ?",
-                           arguments: [RunStatus.running.rawValue, getpid(), id])
+            try Store.claimRunSlot(db)
+            try db.execute(sql: "UPDATE runs SET status = ?, finished_at = NULL, progress = NULL, pid = ?, claimed_at = ? WHERE id = ?",
+                           arguments: [RunStatus.running.rawValue, getpid(), Date(), id])
         }
     }
 

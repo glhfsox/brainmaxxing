@@ -15,7 +15,8 @@ appcast for updates.
 flowchart TB
     subgraph night["03:00-09:00, launchd fires hourly"]
         direction LR
-        LA[launchd agent] --> CLI[digest-cli run --if-due]
+        LA[launchd agent] --> APP[app binary --nightly-run]
+        APP --> CLI[digest-cli run --if-due]
         CLI -->|digest exists or user active| X[exit]
         CLI -->|otherwise| F[Fetch<br/>arXiv, OpenAlex, HF]
         F --> D[Dedup, store raw]
@@ -70,9 +71,14 @@ flowchart TB
 
 Nothing runs while the Mac sleeps, so the nightly run is a window, not a moment: `com.brainmaxxing.run` fires every
 hour from 03:00 to 08:00 and `digest-cli run --if-due` exits unless no digest exists today, the hour is inside the
-window and the user has been idle for 15 minutes. `com.brainmaxxing.show` opens the app hidden at 10:00 to post
-the notification; if the Mac was closed all night it offers "Run now". `digest-cli install-agent` writes both plists
-to `~/Library/LaunchAgents` and loads them; `uninstall-agent` reverts.
+window and the user has been idle for 15 minutes. The agent starts the app's own binary with `--nightly-run` (no
+UI): it runs under the access you gave the app and turns into `digest-cli run --if-due`, so the
+nightly run needs no approval of its own. `com.brainmaxxing.show` opens the app hidden at 10:00 to post the
+notification; if the Mac was closed all night it offers "Run now". The menu and
+`digest-cli status` show why the last nightly fire failed.
+`digest-cli install-agent` writes both plists to `~/Library/LaunchAgents` and loads them; `uninstall-agent`
+reverts. After installing a new build, open the app once: if macOS asks for access, choose "Always Allow".
+An agent installed before the `--nightly-run` change still starts `digest-cli` directly: install it once more.
 
 ## 4. Storage
 
@@ -145,7 +151,11 @@ xcodegen generate && xcodebuild -project brainmaxxing.xcodeproj -scheme brainmax
 ```
 
 The app build embeds `digest-cli` and `DigestMCP` next to its own binary. On first launch the app walks you
-through the profile, the categories and the nightly agent. Updates go through
+through the profile, the categories and the nightly agent. Keep one copy of the app, in `/Applications`, and run
+install-agent from it: the Dock tile and the launchd plists point at the path they were given, so a second copy
+(Desktop, DerivedData) becomes a second Dock icon and a second entry in Spotlight. Xcode's Debug build is listed
+too unless `~/Library/Developer/Xcode/DerivedData` is excluded from Spotlight (Search Privacy, or a DerivedData
+location ending in `.noindex`). Updates go through
 Sparkle once the appcast URL and public key are set in `project.yml`.
 
 CI (`.github/workflows/ci.yml`) runs SwiftLint, the package build and the app build on every push to `main` and every

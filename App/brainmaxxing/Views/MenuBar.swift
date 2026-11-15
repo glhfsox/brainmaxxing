@@ -59,6 +59,7 @@ enum MenuStatus {
         } else {
             lines.append("Nightly agent not installed")
         }
+        if let error = s.lastNightlyError { lines.append("Nightly run failed: \(error.prefix(110))") }
         lines.append(String(format: "Cost today: $%.2f of $%.2f", s.costTodayUSD, s.dailyBudgetUSD))
         return lines
     }

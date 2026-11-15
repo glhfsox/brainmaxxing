@@ -142,8 +142,9 @@ public enum LLMError: LocalizedError, Equatable {
         case .missingAPIKey:
             "no API key: set ANTHROPIC_API_KEY or store the key in Keychain (service \(KeychainStore.anthropicService))"
         case .keychainInteractionRequired:
-            "Keychain access to the Anthropic key needs your approval, which an unattended run cannot ask for: run "
-                + "`digest-cli run --force` once in a terminal and choose \"Always Allow\", or export ANTHROPIC_API_KEY"
+            "macOS has not allowed this build to read the saved Anthropic key, and an unattended run cannot ask: open "
+                + "brainmaxxing, Settings > API Key > Grant access, and choose \"Always Allow\"; from a terminal, run "
+                + "`digest-cli run --force` once or export ANTHROPIC_API_KEY"
         case .keychainAccessDenied:
             "macOS has not allowed this build of brainmaxxing to read the saved Anthropic key (it was stored by an earlier build, "
                 + "or the access dialog was denied): open Settings > API Key and click Grant access, then choose Always Allow in the "

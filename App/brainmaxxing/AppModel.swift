@@ -173,6 +173,11 @@ final class AppModel {
         }
     }
 
+    /// A saved key this build may not read (a new build) also fails every nightly run: say so at launch.
+    func warnIfKeyDenied() async {
+        if await Task.detached(operation: { KeychainStore.probeAnthropicKey() }).value == .denied { errorMessage = APIKeyMessage.denied }
+    }
+
     /// The key was saved, removed or granted: read it again on the next use.
     func apiKeyMayHaveChanged() { apiKeyTask = nil }
 

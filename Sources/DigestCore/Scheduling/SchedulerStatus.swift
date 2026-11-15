@@ -20,6 +20,8 @@ public struct SchedulerStatus: Sendable, Equatable {
     public var windowStartHour: Int
     public var windowEndHour: Int
     public var showAtHour: Int
+    /// `LaunchAgent.lastLogError`: why the latest nightly fire failed before it could store a run.
+    public var lastNightlyError: String?
 }
 
 public enum SchedulerStatusBuilder {
@@ -44,6 +46,7 @@ public enum SchedulerStatusBuilder {
             agentsLoaded: await probe.isLoaded(label: LaunchAgent.run.label),
             windowStartHour: config.schedule.windowStart,
             windowEndHour: config.schedule.windowEnd,
-            showAtHour: config.schedule.showAt)
+            showAtHour: config.schedule.showAt,
+            lastNightlyError: LaunchAgent.lastLogError(home: home))
     }
 }

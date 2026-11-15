@@ -12,7 +12,9 @@ struct DigestCLI: AsyncParsableCommand {
 
 /// Human output on stdout, diagnostics on stderr.
 enum Console {
-    static func out(_ s: String) { print(s) }
+    /// Unbuffered like `err`: `print` is block-buffered when stdout is a file, so in `launchd.log` a fire's `if-due:` line
+    /// landed after the error it led to.
+    static func out(_ s: String) { FileHandle.standardOutput.write(Data((s + "\n").utf8)) }
     static func err(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 
     static func usd(_ v: Double) -> String { String(format: "$%.4f", v) }
@@ -226,6 +228,7 @@ struct Status: AsyncParsableCommand {
                                status.windowStartHour, status.windowEndHour, env.config.schedule.idleMinutes, status.showAtHour))
             let run = status.agentsInstalled ? (status.agentsLoaded ? "installed, loaded" : "installed, NOT loaded") : "not installed"
             Console.out("agents: run \(run); show \(status.showAgentInstalled ? "installed" : "not installed")")
+            if let error = status.lastNightlyError { Console.out("last nightly fire failed: \(error)") }
             if let next = status.nextFire {
                 Console.out("next fire: \(next.formatted(date: .abbreviated, time: .shortened))")
             } else {

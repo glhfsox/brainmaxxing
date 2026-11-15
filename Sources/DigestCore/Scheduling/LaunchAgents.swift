@@ -35,6 +35,22 @@ public enum LaunchAgent: String, CaseIterable, Sendable {
     public static func logDirectory(home: URL) -> URL {
         home.appendingPathComponent("Library/Logs/brainmaxxing", isDirectory: true)
     }
+
+    /// The app binary's headless mode, which the run agent starts.
+    public static let nightlyRunFlag = "--nightly-run"
+
+    /// Why the latest nightly run failed: reading `launchd.log` from its end, an `error:` line met before the
+    /// `if-due: run` line of the fire that logged it. Later skipped fires (user active, outside the window) do not hide
+    /// it; a fire that found today's digest, or a newer run with no error after it, does.
+    public static func lastLogError(home: URL) -> String? {
+        guard let log = try? String(contentsOf: logDirectory(home: home).appendingPathComponent("launchd.log"), encoding: .utf8)
+        else { return nil }
+        for line in log.split(separator: "\n").reversed() {
+            if line.hasPrefix("error: ") { return String(line.dropFirst("error: ".count)) }
+            if line.contains(" if-due: run") || line.contains("a digest for today exists") { return nil }
+        }
+        return nil
+    }
 }
 
 /// Template rendering for `LaunchAgents/*.plist.template`.
@@ -47,7 +63,9 @@ public enum LaunchAgentPlist {
         return Array(s.windowStart..<s.windowEnd)
     }
 
-    public static func render(template: String, cliPath: String, appPath: String, hours: [Int], logDir: String) -> String {
+    /// `runArguments`: the run agent's `ProgramArguments` (the show template has no such placeholder).
+    public static func render(template: String, runArguments: [String], appPath: String, hours: [Int], logDir: String) -> String {
+        let arguments = runArguments.map { "        <string>\(xmlEscaped($0))</string>" }.joined(separator: "\n")
         let intervals = hours.map { hour in
             """
                     <dict>
@@ -59,7 +77,7 @@ public enum LaunchAgentPlist {
             """
         }.joined(separator: "\n")
         return template
-            .replacingOccurrences(of: "{{CLI_PATH}}", with: xmlEscaped(cliPath))
+            .replacingOccurrences(of: "{{RUN_ARGUMENTS}}", with: arguments)
             .replacingOccurrences(of: "{{APP_PATH}}", with: xmlEscaped(appPath))
             .replacingOccurrences(of: "{{LOG_DIR}}", with: xmlEscaped(logDir))
             .replacingOccurrences(of: "{{CALENDAR_INTERVALS}}", with: intervals)
@@ -168,6 +186,10 @@ public enum AgentInstaller {
             .createDirectory(logDir),
         ]
         var notes = pathWarnings(cliPath: cliPath, home: home)
+        // With an app bundle the run agent starts the app binary, which reads the Keychain under the approval the user
+        // gives in the GUI and becomes `digest-cli run --if-due`; a bare CLI needs its own approval.
+        let runArguments = appPath.map { [$0.appendingPathComponent("Contents/MacOS/brainmaxxing").path, LaunchAgent.nightlyRunFlag] }
+            ?? [cliPath.path, "run", "--if-due"]
         for agent in LaunchAgent.allCases {
             if agent == .show && appPath == nil {
                 notes.append("show agent skipped: no app bundle yet")
@@ -176,7 +198,7 @@ public enum AgentInstaller {
             let templateURL = templates.appendingPathComponent(agent.templateName)
             let template: String
             do { template = try String(contentsOf: templateURL, encoding: .utf8) } catch { throw SchedulingError.templatesNotFound }
-            let rendered = LaunchAgentPlist.render(template: template, cliPath: cliPath.path, appPath: appPath?.path ?? "",
+            let rendered = LaunchAgentPlist.render(template: template, runArguments: runArguments, appPath: appPath?.path ?? "",
                                                    hours: agent == .run ? hours : [config.schedule.showAt], logDir: logDir.path)
             let plist = agent.plistURL(home: home)
             if await probe.isLoaded(label: agent.label) { steps.append(.launchctl(["bootout", "gui/\(uid)/\(agent.label)"])) }
@@ -187,7 +209,8 @@ public enum AgentInstaller {
     }
 
     /// Warnings (install proceeds) for a binary launchd will fail to run later: under `~/Desktop`, `~/Documents` or
-    /// `~/Downloads` (TCC denies launchd jobs there) or inside a `.build/` directory (gone after `swift package clean`).
+    /// `~/Downloads` (TCC denies launchd jobs there), inside a `.build/` directory (gone after `swift package clean`) or
+    /// inside Xcode's `DerivedData` (the next build replaces it with a binary the Keychain item has not approved).
     public static func pathWarnings(cliPath: URL, home: URL) -> [String] {
         let resolved = cliPath.resolvingSymlinksInPath()
         let path = resolved.path
@@ -200,6 +223,11 @@ public enum AgentInstaller {
         if resolved.pathComponents.contains(".build") {
             warnings.append("warning: \(path) is inside a .build/ directory; `swift package clean` or a rebuild elsewhere breaks "
                             + "the agent. Install brainmaxxing.app in /Applications and run install-agent from it.")
+        }
+        if resolved.pathComponents.contains(where: { $0.hasPrefix("DerivedData") }) {   // also DerivedData.noindex
+            warnings.append("warning: \(path) is inside Xcode's DerivedData; the next build replaces it with a binary the "
+                            + "Keychain item has not approved, and Clean Build Folder removes it. Install brainmaxxing.app in "
+                            + "/Applications and run install-agent from it.")
         }
         return warnings
     }

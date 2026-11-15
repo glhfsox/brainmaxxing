@@ -6,9 +6,7 @@
     <string>com.brainmaxxing.run</string>
     <key>ProgramArguments</key>
     <array>
-        <string>{{CLI_PATH}}</string>
-        <string>run</string>
-        <string>--if-due</string>
+{{RUN_ARGUMENTS}}
     </array>
     <key>StartCalendarInterval</key>
     <array>

@@ -8,7 +8,7 @@ extension Store {
         m.registerMigration("v11") { db in try db.execute(sql: "ALTER TABLE runs ADD COLUMN claimed_at DATETIME") }
     }
 
-    /// Closes `running` rows whose process is gone (see the static variant).
+    /// Closes `running` rows whose process is gone (see the static variant); the app calls it before showing a run as in flight.
     public func closeAbandonedRuns() async throws {
         try await pool.write { try Store.closeAbandonedRuns($0) }
     }

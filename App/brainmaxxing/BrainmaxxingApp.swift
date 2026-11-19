@@ -105,4 +105,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The app lives on in the menu bar after the window is closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Opening the app again (Dock, Finder, Spotlight) after a `--hidden` launch: the window comes back with the Dock icon
+    /// and the main menu, not as a window of an accessory app.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        AppModel.shared.showMainWindow()
+        return false
+    }
 }

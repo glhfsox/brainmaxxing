@@ -74,8 +74,8 @@ hour from 03:00 to 08:00 and `digest-cli run --if-due` exits unless no digest ex
 window and the user has been idle for 15 minutes. The agent starts the app's own binary with `--nightly-run` (no
 UI): it runs under the access you gave the app and turns into `digest-cli run --if-due`, so the
 nightly run needs no approval of its own. `com.brainmaxxing.show` opens the app hidden at 10:00 to post the
-notification; if the Mac was closed all night it offers "Run now". The menu and
-`digest-cli status` show why the last nightly fire failed.
+notification; if the night left no digest (Mac closed, no network) the app starts the run itself
+and notifies again when it is done. The menu and `digest-cli status` show why the last nightly fire failed.
 `digest-cli install-agent` writes both plists to `~/Library/LaunchAgents` and loads them; `uninstall-agent`
 reverts. After installing a new build, open the app once: if macOS asks for access, choose "Always Allow".
 An agent installed before the `--nightly-run` change still starts `digest-cli` directly: install it once more.

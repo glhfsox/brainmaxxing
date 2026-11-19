@@ -21,8 +21,6 @@ final class RunController {
     private(set) var startedAt: Date?
     /// Last non-empty output line.
     private(set) var lastLine: String?
-    /// Output of the current or last run, capped.
-    private(set) var output: [String] = []
     /// Where the run is (`runs.progress`); nil until the pipeline reports its first step.
     private(set) var progress: RunProgress?
     /// The last stage the run finished, from the run row.
@@ -35,6 +33,8 @@ final class RunController {
 
     private var process: Process?
     private var pollTask: Task<Void, Never>?
+    /// Reads the child's output to EOF; `finish` waits for it so the last line is in before the exit status is shown.
+    private var readTask: Task<Void, Never>?
     /// The run row this child writes, pinned on the first match so a nightly run that starts meanwhile is not followed.
     private var runID: String?
 
@@ -43,21 +43,21 @@ final class RunController {
         Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("digest-cli")
     }
 
-    static func arguments(categories: [String]?) -> [String] {
-        var args = ["run", "--force"]
+    static func arguments(categories: [String]?, force: Bool = true) -> [String] {
+        var args = force ? ["run", "--force"] : ["run"]
         if let categories, !categories.isEmpty { args += ["--categories", categories.joined(separator: ",")] }
         return args
     }
 
     /// `environment` is merged over this process's environment for the child (the app passes `ANTHROPIC_API_KEY`).
-    func start(categories: [String]?, store: Store?, environment: [String: String] = [:],
+    func start(categories: [String]?, force: Bool = true, store: Store?, environment: [String: String] = [:],
                onExit: @escaping @MainActor () async -> Void) throws {
         guard !isRunning else { return }
         guard let cli = Self.cliURL, FileManager.default.isExecutableFile(atPath: cli.path) else {
             throw RunControllerError.cliMissing(Self.cliURL?.path ?? "Contents/MacOS/digest-cli")
         }
         let process = Process()
-        let arguments = Self.arguments(categories: categories)
+        let arguments = Self.arguments(categories: categories, force: force)
         process.executableURL = cli
         process.arguments = arguments
         process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
@@ -68,7 +68,6 @@ final class RunController {
             let status = finished.terminationStatus
             Task { @MainActor in await self?.finish(status: status, onExit: onExit) }
         }
-        output = ["$ digest-cli " + arguments.joined(separator: " ")]
         lastLine = "Starting..."
         progress = nil
         lastStage = nil
@@ -76,13 +75,13 @@ final class RunController {
         runID = nil
         isStopping = false
         lastExitStatus = nil
+        startedAt = Date()          // before the spawn: the child's run row cannot start earlier (see `poll`)
         try process.run()
         self.process = process
         isRunning = true
-        startedAt = Date()
 
         let handle = pipe.fileHandleForReading
-        Task {
+        readTask = Task {
             do {
                 for try await line in handle.bytes.lines { self.append(line) }
             } catch {
@@ -107,8 +106,6 @@ final class RunController {
     private func append(_ line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
-        output.append(trimmed)
-        if output.count > 500 { output.removeFirst(output.count - 500) }
         lastLine = trimmed
     }
 
@@ -118,7 +115,8 @@ final class RunController {
         if let runID {
             run = try? await store.run(id: runID)
         } else {
-            guard let started = startedAt, let last = try? await store.lastRun(), last.startedAt >= started.addingTimeInterval(-5)
+            // No slack before `started`: a nightly run that began just before this child must not be pinned.
+            guard let started = startedAt, let last = try? await store.lastRun(), last.startedAt >= started
             else { return }
             runID = last.id
             run = last
@@ -130,6 +128,8 @@ final class RunController {
     }
 
     private func finish(status: Int32, onExit: @MainActor () async -> Void) async {
+        await readTask?.value       // the child has exited, so EOF is near; its last lines land before the status line
+        readTask = nil
         pollTask?.cancel()
         pollTask = nil
         process = nil

@@ -88,13 +88,13 @@ final class AppModel {
         if case let .digest(date, _)? = selection { selection = latestItem(date: date) }   // open on the newest edition
         await loadSelection()
         await refreshStatus()
-        // The nightly run happens in another process; pick up its results and keep the menu status current.
+        // The nightly run happens in another process; pick up its results (the open date's digest included, or the
+        // window keeps "No digest yet" under a sidebar that lists it) and keep the menu status current.
         statusTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(300))
                 guard let self, !self.runner.isRunning else { continue }
-                await self.reloadList()
-                await self.refreshStatus()
+                await self.reloadAll()
             }
         }
     }
@@ -268,7 +268,7 @@ final class AppModel {
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        startRun(categories: categories)
+        Task { await launchRun(categories: categories, force: true, onFinish: nil) }
     }
 
     /// Quit with a chat answer or a run in flight: stop them and wait until their usage is recorded, at most `limit`.
@@ -281,33 +281,52 @@ final class AppModel {
         }
     }
 
+    /// The night left no digest: run now, without `--force`, so a run that completed today or a digest failure a
+    /// retry would repeat still stops it. False when a run is already going, here or in another process, or none could
+    /// start (no key, no CLI), so the notification never says "making it now" for a run that is not happening.
+    func startCatchUpRun(onFinish: @escaping @MainActor () async -> Void) async -> Bool {
+        if await runInFlight() { return false }
+        return await launchRun(categories: nil, force: false, onFinish: onFinish)
+    }
+
+    /// A pipeline run is going, here or in another process (the nightly one). Rows whose process died are closed first,
+    /// so a killed run does not count.
+    func runInFlight() async -> Bool {
+        try? await store?.closeAbandonedRuns()
+        await refreshStatus()
+        return runner.isRunning || schedulerStatus?.lastRun?.status == .running
+    }
+
     /// Resolves the key here (the dialog, if any, belongs to the app) and hands it to `digest-cli` in its environment,
-    /// so the child never reads the Keychain.
-    func startRun(categories: [String]?) {
-        guard !runner.isRunning else { return }
-        Task {
-            let key: String
-            do {
-                key = try await apiKey()
-            } catch {
-                showMainWindow()           // the alert lives in the window; the run may have been asked for from the menu
-                errorMessage = APIKeyMessage.describe(error)
-                return
-            }
-            do {
-                try runner.start(categories: categories, store: store, environment: ["ANTHROPIC_API_KEY": key]) { [weak self] in
-                    guard let self else { return }
-                    await self.reloadAll()
-                    // A run adds an edition of today: from nothing or an older edition of today, move to the newest.
-                    switch self.selection {
-                    case nil: self.selection = self.latestItem(date: self.today)
-                    case let .digest(date, _)? where date == self.today: self.selection = self.latestItem(date: self.today)
-                    default: break
-                    }
+    /// so the child never reads the Keychain. False when no run started (one is going, no key, no CLI); the reason is
+    /// in `errorMessage`.
+    private func launchRun(categories: [String]?, force: Bool, onFinish: (@MainActor () async -> Void)?) async -> Bool {
+        guard !runner.isRunning else { return false }
+        let key: String
+        do {
+            key = try await apiKey()
+        } catch {
+            showMainWindow()           // the alert lives in the window; the run may have been asked for from the menu
+            errorMessage = APIKeyMessage.describe(error)
+            return false
+        }
+        guard !runner.isRunning else { return false }       // another start won the wait for the key
+        do {
+            try runner.start(categories: categories, force: force, store: store, environment: ["ANTHROPIC_API_KEY": key]) { [weak self] in
+                guard let self else { return }
+                await self.reloadAll()
+                await onFinish?()
+                // A run adds an edition of today: from nothing or an older edition of today, move to the newest.
+                switch self.selection {
+                case nil: self.selection = self.latestItem(date: self.today)
+                case let .digest(date, _)? where date == self.today: self.selection = self.latestItem(date: self.today)
+                default: break
                 }
-            } catch {
-                errorMessage = error.localizedDescription
             }
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
         }
     }
 }

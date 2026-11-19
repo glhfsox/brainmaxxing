@@ -52,6 +52,7 @@ final class SettingsModel {
             try draft.save(home: home)
             saved = draft
             model.reloadConfig()
+            if scheduleChanged { NotificationController.shared.scheduleDaily() }     // the timer sleeps toward the old show_at
             Task { await model.refreshStatus() }
             message = scheduleChanged ? "Saved. Click \"Install nightly agent\" for the new schedule to take effect." : "Saved."
         } catch {

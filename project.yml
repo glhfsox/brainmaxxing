@@ -50,7 +50,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: brainmaxxing
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.education
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
-        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_HARDENED_RUNTIME: NO
         ENABLE_APP_SANDBOX: NO
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: "-"
@@ -59,11 +59,9 @@ targets:
         # The build scripts below read the repo (SwiftPM, DigestWeb); Xcode's script sandbox would block that.
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         DEAD_CODE_STRIPPING: YES
-      configs:
-        # Xcode omits the hardened runtime when signing ad hoc ("-"). Debug keeps that (the ad-hoc debug dylib would
-        # fail library validation); Release always gets it, Developer ID or not.
-        Release:
-          OTHER_CODE_SIGN_FLAGS: "--options=runtime"
+        # No hardened runtime with the ad hoc identity above: library validation would refuse the ad hoc
+        # Sparkle.framework and the debug dylib (no Team ID to match) and the app dies in dyld. A release
+        # build signed with a real identity turns it on.
     postBuildScripts:
       # The offline web bundle without dev/ (fixture, test script) -> Contents/Resources/DigestWeb.
       - name: Copy DigestWeb (without dev/)

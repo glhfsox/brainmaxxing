@@ -25,6 +25,15 @@ build/
 .env.*
 *.pem
 *.p12
+*.p8
+*.key
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+ExportOptions.plist
+*.xcresult
 
 # Editors and OS
 .DS_Store
@@ -41,3 +50,7 @@ npm-debug.log*
 /App/Info.plist
 
 App/brainmaxxing/Assets.xcassets/
+
+# Local-only resources
+App/brainmaxxing/Resources/arxiv-taxonomy.json
+App/brainmaxxing/Resources/DigestWeb/dev/

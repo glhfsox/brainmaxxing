@@ -3,7 +3,6 @@ import Foundation
 
 /// Everything the tools need. The store opens on first use, so startup touches neither disk nor network.
 struct ServerContext: Sendable {
-    let paths: AppPaths
     let store: LazyStore
     let arxiv: ArxivLookup
     let fullText: FullTextFetcher
@@ -17,7 +16,7 @@ struct ServerContext: Sendable {
         let transport = URLSessionTransport()
         let limiter = RateLimiter(minInterval: 3)
         return ServerContext(
-            paths: paths, store: LazyStore(url: paths.database),
+            store: LazyStore(url: paths.database),
             arxiv: ArxivLookup(transport: transport, rateLimiter: limiter),
             fullText: ArxivFullTextFetcher(transport: transport, rateLimiter: limiter),
             openalex: OpenAlexClient(transport: transport), now: { Date() })

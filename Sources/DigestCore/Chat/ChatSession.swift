@@ -44,11 +44,6 @@ public actor ChatSession {
         self.now = now
     }
 
-    /// Stored messages of this conversation, oldest first (summaries included).
-    public func history() async throws -> [ChatMessage] {
-        try await store.messages(conversationID: try await conversation())
-    }
-
     public func send(_ text: String, quotes: [Quote]) -> AsyncStream<ChatEvent> {
         let (stream, continuation) = AsyncStream<ChatEvent>.makeStream()
         let previous = queue
@@ -143,6 +138,7 @@ public actor ChatSession {
                         do {
                             result = try await tools.call(use.name, input: use.input)
                         } catch {
+                            if Task.isCancelled { throw error }  // Stop during a tool call ends the send, not just the call
                             result = ToolResult(text: "tool call failed: \(error.localizedDescription)", isError: true)
                         }
                         let summary = Self.summarize(result.text)
@@ -317,7 +313,7 @@ public actor ChatSession {
                 toolChoice: .tool(toolName), maxTokens: prompt.maxTokens ?? Prompt.defaultMaxTokens, stage: Self.llmStage,
                 promptName: prompt.name, promptVersion: prompt.version, effort: prompt.effort))
             let output = try response.toolInput(toolName, as: CompactToolOutput.self)
-            let saved = try await store.appendMessage(ChatMessage(
+            let saved = try await persist(ChatMessage(
                 conversationID: conversationID, role: .summary, content: output.summary, model: response.model, createdAt: summaryDate))
             if partial {
                 Self.log.notice("compacted the oldest \(chunk.turns) of \(starts.count - Self.keptTurns) older turns; the rest on a later message")
@@ -330,7 +326,7 @@ public actor ChatSession {
         }
     }
 
-    /// The compact prompt's input format (PROMPTS.md, compact v1). A message too long for `compactInputMaxBytes`
+    /// The compact prompt's input format (compact.v1.md). A message too long for `compactInputMaxBytes`
     /// on its own is cut.
     static func compactInput(digestDate: String?, previous: String?, turns: [ChatMessage]) -> String {
         var out = "<conversation digest_date=\"\(digestDate ?? "")\">\n"

@@ -49,22 +49,25 @@ public actor MCPToolProvider: ToolProvider {
 
     public func call(_ name: String, input: JSONValue) async throws -> ToolResult {
         let arguments: [String: Value]? = if case let .object(o) = input { o.mapValues(Value.init) } else { nil }
-        let (content, isError) = try await withRestart { client in
-            let r: (content: [Tool.Content], isError: Bool?) = try await client.callTool(name: name, arguments: arguments)
-            return r
+        let result = try await withRestart { client in
+            // The SDK's await ignores task cancellation; cancelling the request is what lets Stop end a slow tool call.
+            let context: RequestContext<CallTool.Result> = try await client.callTool(name: name, arguments: arguments)
+            return try await withTaskCancellationHandler {
+                try await context.value
+            } onCancel: {
+                Task { try? await client.cancelRequest(context.requestID, reason: "cancelled by the user") }
+            }
         }
-        let text = content.compactMap { item -> String? in
+        let text = result.content.compactMap { item -> String? in
             if case let .text(text, _, _) = item { return text }
             return nil
         }.joined(separator: "\n")
-        return ToolResult(text: text, isError: isError ?? false)
+        return ToolResult(text: text, isError: result.isError ?? false)
     }
 
     /// Stops the server process. The next call starts a new one.
     public func shutdown() async {
-        await client?.disconnect()
-        if let process, process.isRunning { process.terminate() }
-        reset()
+        await reset()
     }
 
     // MARK: Process
@@ -76,9 +79,8 @@ public actor MCPToolProvider: ToolProvider {
         } catch {
             // A live server answered with a protocol error: not a crash, don't restart.
             guard process?.isRunning != true, restartsLeft > 0 else { throw error }
-            restartsLeft -= 1
             Self.log.warning("DigestMCP died (\(error.localizedDescription, privacy: .public)); restarting")
-            reset()
+            // `connected()` sees the dead process and spends the restart budget.
             return try await body(try await connected())
         }
     }
@@ -91,7 +93,7 @@ public actor MCPToolProvider: ToolProvider {
             restartsLeft -= 1
             Self.log.warning("DigestMCP exited; restarting")
         }
-        reset()
+        await reset()
         started = true
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw ChatError.toolServerUnavailable("no executable at \(executable.path)")
@@ -120,17 +122,19 @@ public actor MCPToolProvider: ToolProvider {
         do {
             try await client.connect(transport: transport)
         } catch {
-            process.terminate()
-            reset()
+            await reset()
             throw ChatError.toolServerUnavailable("handshake failed: \(error.localizedDescription)")
         }
         return client
     }
 
-    private func reset() {
+    /// Stops the process and the client. The pipes close only after the client's transport has stopped reading them:
+    /// closed descriptors are reused by the next `Pipe()`, and a still-running read loop would steal the new server's replies.
+    private func reset() async {
+        let (process, client, pipes) = (self.process, self.client, self.pipes)
+        (self.process, self.client, self.pipes) = (nil, nil, nil)
         if let process, process.isRunning { process.terminate() }
-        process = nil
-        client = nil
-        pipes = nil
+        await client?.disconnect()
+        withExtendedLifetime(pipes) {}
     }
 }

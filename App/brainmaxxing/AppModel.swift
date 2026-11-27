@@ -242,7 +242,8 @@ final class AppModel {
         let paper = paperID.flatMap { id in currentDigest?.papers.first { $0.id == id } }
         let cluster = clusterID.flatMap { id in currentDigest?.clusters.first { $0.id == id } }
         let title = paper?.title ?? cluster?.name ?? currentDigest?.title ?? "Digest"
-        chat.addQuote(Quote(paperID: paper?.id ?? paperID ?? "", title: title, clusterID: clusterID, text: String(trimmed.prefix(4000))))
+        // Ids not in the open digest are dropped: the quote cites only what the page actually shows.
+        chat.addQuote(Quote(paperID: paper?.id ?? "", title: title, clusterID: cluster?.id, text: String(trimmed.prefix(4000))))
         showChat = true
     }
 

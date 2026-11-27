@@ -20,9 +20,12 @@ final class PaperSearchModel {
             return
         }
         do {
-            results = try await store.searchPapers(Self.ftsQuery(q))
+            let found = try await store.searchPapers(Self.ftsQuery(q))
+            guard !Task.isCancelled else { return }     // a newer query took over
+            results = found
             message = results.isEmpty ? "No papers match \"\(q)\"." : nil
         } catch {
+            guard !Task.isCancelled else { return }     // GRDB throws CancellationError for a superseded query
             results = []
             message = error.localizedDescription
         }

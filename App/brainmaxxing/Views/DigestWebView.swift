@@ -67,11 +67,11 @@ struct DigestWebView: NSViewRepresentable {
         private func load(home: URL) async {
             guard let webView else { return }
             do {
-                // Every non-file: load is blocked: the page is offline.
-                if let rules = try await WKContentRuleListStore.default()?.compileContentRuleList(
-                    forIdentifier: "brainmaxxing.offline", encodedContentRuleList: Self.offlineRules) {
-                    webView.configuration.userContentController.add(rules)
-                }
+                // Every non-file: load is blocked: the page is offline. Without the rule list the page is not loaded at all.
+                guard let rules = try await WKContentRuleListStore.default()?.compileContentRuleList(
+                    forIdentifier: "brainmaxxing.offline", encodedContentRuleList: Self.offlineRules)
+                else { throw WebBundle.Failure.offlineRules }
+                webView.configuration.userContentController.add(rules)
                 let page = try await WebBundle.page(home: home)
                 pageURL = page
                 webView.loadFileURL(page, allowingReadAccessTo: home)
@@ -118,8 +118,11 @@ struct DigestWebView: NSViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = action.request.url else { return .cancel }
             if url.isFileURL, url.path == pageURL?.path { return .allow }
-            // Links are handled by the page; anything that still navigates goes to the browser, never into the view.
-            if ["http", "https"].contains(url.scheme?.lowercased() ?? "") { onMessage?(.open(url.absoluteString)) }
+            // Links are handled by the page; a click that still navigates goes to the browser, never into the view.
+            // Anything else (a redirect, a script-driven load) is dropped: the page alone must not open the browser.
+            if action.navigationType == .linkActivated, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                onMessage?(.open(url.absoluteString))
+            }
             return .cancel
         }
 
@@ -201,7 +204,13 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
 enum WebBundle {
     enum Failure: LocalizedError {
         case missing
-        var errorDescription: String? { "DigestWeb is missing from the app bundle" }
+        case offlineRules
+        var errorDescription: String? {
+            switch self {
+            case .missing: "DigestWeb is missing from the app bundle"
+            case .offlineRules: "the offline content rules could not be compiled"
+            }
+        }
     }
 
     /// The copy is made once per launch, off the main actor; later web views reuse it. A failed copy is retried.

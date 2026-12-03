@@ -33,13 +33,11 @@ private struct ChatHeader: View {
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .fixedSize()
             Spacer(minLength: 0)
             Picker("Model", selection: Binding(get: { chat.model }, set: { chat.modelOverride = $0 })) {
                 ForEach(ChatModel.modelChoices, id: \.self) { Text($0).tag($0) }
             }
             .labelsHidden()
-            .fixedSize()
             .help("Model for this chat (the default is set in Settings)")
         }
         .padding(10)
@@ -49,6 +47,25 @@ private struct ChatHeader: View {
 private struct ChatTranscript: View {
     let chat: ChatModel
 
+    private enum Row {
+        case user(String, [Quote])
+        case assistant(String, [ToolCallRow], model: String?, streaming: Bool)
+    }
+
+    /// Stored history, then the turn in flight (its user message and the answer so far).
+    private var rows: [Row] {
+        var rows: [Row] = chat.transcript.map { message in
+            message.role == .user
+                ? .user(message.content, message.quotes)
+                : .assistant(message.content, message.toolCalls.enumerated().map { ToolCallRow($1, id: $0) },
+                             model: message.model, streaming: false)
+        }
+        if let turn = chat.currentPending {
+            rows += [.user(turn.text, turn.quotes), .assistant(turn.answer, turn.tools, model: nil, streaming: true)]
+        }
+        return rows
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -57,18 +74,14 @@ private struct ChatTranscript: View {
                         Text("Ask about this digest, or select text in it and click \"Ask about this\" (⌘⇧L) to quote it.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    ForEach(chat.transcript) { message in
-                        switch message.role {
-                        case .user: UserMessageView(text: message.content, quotes: message.quotes)
-                        default:
-                            AssistantMessageView(text: message.content,
-                                                 tools: message.toolCalls.enumerated().map { ToolCallRow($1, id: $0) },
-                                                 model: message.model, streaming: false)
+                    // Keyed by position: the streamed answer and its stored copy land on the same row, so the
+                    // row's views (a formula web view in particular) survive the swap instead of reloading blank.
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        switch row {
+                        case let .user(text, quotes): UserMessageView(text: text, quotes: quotes)
+                        case let .assistant(text, tools, model, streaming):
+                            AssistantMessageView(text: text, tools: tools, model: model, streaming: streaming)
                         }
-                    }
-                    if let turn = chat.currentPending {
-                        UserMessageView(text: turn.text, quotes: turn.quotes)
-                        AssistantMessageView(text: turn.answer, tools: turn.tools, model: nil, streaming: true)
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
@@ -100,6 +113,7 @@ private struct UserMessageView: View {
 }
 
 private struct AssistantMessageView: View {
+    @Environment(AppModel.self) private var app
     let text: String
     let tools: [ToolCallRow]
     let model: String?
@@ -108,15 +122,19 @@ private struct AssistantMessageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(tools) { ToolCallView(row: $0) }
-            ForEach(Array(ChatMarkdown.blocks(text).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case let .prose(prose):
-                    Text(ChatMarkdown.attributed(prose))
-                case let .code(code):
-                    ScrollView(.horizontal) {
-                        Text(code).font(.system(.callout, design: .monospaced)).padding(8)
+            if ChatMarkdown.hasMath(text) {
+                ChatMathView(text: text, streaming: streaming, home: app.paths.home) { app.open(urlString: $0) }
+            } else {
+                ForEach(Array(ChatMarkdown.blocks(text).enumerated()), id: \.offset) { _, block in
+                    switch block {
+                    case let .prose(prose):
+                        Text(ChatMarkdown.attributed(prose))
+                    case let .code(code):
+                        ScrollView(.horizontal) {
+                            Text(code).font(.system(.callout, design: .monospaced)).padding(8)
+                        }
+                        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
                 }
             }
             if streaming && text.isEmpty && tools.allSatisfy({ $0.summary != nil }) {

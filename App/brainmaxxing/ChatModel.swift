@@ -304,6 +304,11 @@ enum ChatMarkdown {
         return out
     }
 
+    /// Formulas need the KaTeX web view; everything else stays native `Text`.
+    static func hasMath(_ text: String) -> Bool {
+        text.contains("$") || text.contains("\\(") || text.contains("\\[")
+    }
+
     static func attributed(_ prose: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         var text = (try? AttributedString(markdown: prose, options: options)) ?? AttributedString(prose)

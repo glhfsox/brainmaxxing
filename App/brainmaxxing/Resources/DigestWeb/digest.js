@@ -1,7 +1,7 @@
 // Digest renderer for the offline WKWebView.
 // Swift -> JS: window.render(digest, state), window.setState(state), window.quoteSelection().
 // JS -> Swift: window.webkit.messageHandlers.digest.postMessage({type, ...}).
-// The pure helpers at the top have no DOM access and are exported for node tests (dev/test-helpers.mjs).
+// The pure helpers at the top have no DOM access and are exported for node tests.
 'use strict';
 
 (function (root) {
@@ -43,6 +43,17 @@
     return html.replace(re, (_, i) => escapeHtml(math[Number(i)] ?? ''));
   }
 
+  // While a chat answer streams: the text before the first math opener that has no closer yet, so a half-written
+  // formula (`$\frac{a`) is never shown raw. shortcut: a lone `$` in code or prose also hides the rest until the
+  // stream ends; skip code spans if that shows up in practice.
+  function openMathCut(text) {
+    const p = protectMath(text);
+    const m = /(^|[^\\])(\$|\\\[|\\\()/.exec(p.text);
+    if (!m) return String(text);
+    const kept = p.text.slice(0, m.index + m[1].length);
+    return kept.replace(new RegExp(MATH_OPEN + '(\\d+)' + MATH_CLOSE, 'g'), (_, i) => p.math[Number(i)]);
+  }
+
   // `[2610.12345]` -> a Markdown link: in-page anchor when the id is in the digest, else the arXiv abs page.
   // `[W...]` links in-page only when in the digest, else stays as written. `[id](...)` (already a link) is left alone.
   function linkCitations(text, digestIds) {
@@ -71,8 +82,12 @@
   function renderMarkdown(md, text, digestIds, inline) {
     if (!text) return '';
     const p = protectMath(text);
-    const linked = linkCitations(p.text, digestIds);
-    return restoreMath(inline ? md.renderInline(linked) : md.render(linked), p.math);
+    // `\$` is a literal dollar: markdown-it would unescape it and KaTeX auto-render would pair two of them, so it
+    // comes back in its own element (auto-render pairs delimiters only within one text node).
+    const dollar = MATH_OPEN + 'D' + MATH_CLOSE;
+    const linked = linkCitations(p.text.replace(/\\\$/g, dollar), digestIds);
+    const html = restoreMath(inline ? md.renderInline(linked) : md.render(linked), p.math);
+    return html.split(dollar).join('<span class="dollar">$</span>');
   }
 
   // The stored value is a bare diagram body (the pipeline strips fences); strip a fence anyway, the model is not trusted.
@@ -109,10 +124,12 @@
     return a.length > 6 ? a.slice(0, 6).join(', ') + ' et al.' : a.join(', ');
   }
 
-  const helpers = { escapeHtml, protectMath, restoreMath, linkCitations, renderMarkdown, mermaidSource,
+  const helpers = { escapeHtml, protectMath, restoreMath, openMathCut, linkCitations, renderMarkdown, mermaidSource,
                     mermaidHtml, authorsLine, absLabel, hfItemHtml };
   if (typeof module !== 'undefined' && module.exports) module.exports = helpers;
-  if (typeof document === 'undefined') return;
+  root.digestHelpers = helpers;
+  // chat.html loads this file for the helpers only.
+  if (typeof document === 'undefined' || root.digestHelpersOnly) return;
 
   // ---------- DOM ----------
 
@@ -155,9 +172,10 @@
     const head = el('header', 'paper-head');
     head.appendChild(el('h3', 'paper-title', escapeHtml(p.title || p.id)));
     const meta = el('div', 'paper-meta');
-    meta.innerHTML = `<span class="rank">#${rank}</span><span class="score" title="triage score">${p.score}/10</span>` +
+    meta.innerHTML = `<span class="rank">#${rank}</span>${p.score > 0 ? `<span class="score" title="triage score">${p.score}/10</span>` : ''}` +   // a trending paper triage never scored has 0
       `<span class="pid">${escapeHtml(p.id)}</span>` +
       (p.venue ? `<span class="venue" title="journal">${escapeHtml(p.venue)}</span>` : '') +
+      (Number.isInteger(p.trending_upvotes) ? `<span class="tag trending" title="HuggingFace Daily Papers">Trending - ${p.trending_upvotes} upvotes</span>` : '') +
       (p.tags || []).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join('');
     head.appendChild(meta);
     head.appendChild(el('div', 'authors', escapeHtml(authorsLine(p.authors))));

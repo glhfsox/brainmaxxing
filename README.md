@@ -94,7 +94,8 @@ An agent installed before the `--nightly-run` change still starts `digest-cli` d
 
 One window: a sidebar with digests by date and a full-text search over all papers, the digest itself in a
 `WKWebView` (markdown-it, KaTeX and mermaid.js vendored, offline), and a chat inspector with one conversation per
-digest. Selecting text in the digest and pressing "Ask about this" (Cmd-Shift-L) puts the fragment into the chat as
+digest. Chat answers with formulas are rendered with the same KaTeX bundle in a small web view per message, as they
+stream. Selecting text in the digest and pressing "Ask about this" (Cmd-Shift-L) puts the fragment into the chat as
 a quote with the paper id. Thumbs up and down per paper feed the next triage; a menu bar item shows status, cost
 today and "Make digest now". Settings cover categories, the profile, models, budget and the schedule. While a run is
 in flight the window shows a progress card: the stage, a one-line report of what the pipeline is doing (which

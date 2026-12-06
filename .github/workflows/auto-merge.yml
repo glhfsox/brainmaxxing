@@ -1,0 +1,48 @@
+name: auto-merge
+# After CI passes on a pull request, the merge bot (.github/pr-merger.md) squash-merges it into dev, merges a
+# dev -> main release PR, or leaves one comment saying what blocks it.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  workflow_dispatch:  # re-run the bot on a PR by hand
+    inputs:
+      pr:
+        description: PR number
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read    # gh pr view --json statusCheckRollup
+  statuses: read
+
+jobs:
+  merge:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.pull_requests[0] &&
+        github.event.workflow_run.head_repository.full_name == github.repository) ||
+      github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: auto-merge-${{ github.event.workflow_run.pull_requests[0].number || inputs.pr }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PR: ${{ github.event.workflow_run.pull_requests[0].number || inputs.pr }}
+      RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: dev  # rules come from dev, not from the PR being judged
+      # The commit CI ran on; a manual run takes the PR's current head.
+      - run: echo "SHA=${RUN_SHA:-$(gh pr view "$PR" --json headRefOid -q .headRefOid)}" >> "$GITHUB_ENV"
+      - run: npm install -g @anthropic-ai/claude-code
+      # Merge and comment are allowed only for this PR, and merge only at this exact head.
+      - env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          claude -p "PR #$PR in $GITHUB_REPOSITORY, head SHA $SHA. Decide and act." \
+            --system-prompt "$(cat .github/pr-merger.md)" --model sonnet --effort high \
+            --allowedTools "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(sleep:*),Bash(gh pr comment $PR --body:*),Bash(gh pr merge $PR --squash --delete-branch --match-head-commit $SHA),Bash(gh pr merge $PR --merge --match-head-commit $SHA)"
